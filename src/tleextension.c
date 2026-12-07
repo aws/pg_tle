@@ -4647,7 +4647,12 @@ pg_tle_install_extension(PG_FUNCTION_ARGS)
 		check_requires_list(reqlist);
 	}
 
-	if (PG_ARGISNULL(5) || !PG_GETARG_DATUM(5))
+	/*
+	 * The schema argument was added in pg_tle 1.5.0; when an older version
+	 * of the extension is installed, the SQL function has only five
+	 * arguments.
+	 */
+	if (PG_NARGS() <= 5 || PG_ARGISNULL(5) || !PG_GETARG_DATUM(5))
 		extschema = NULL;
 	else
 	{
