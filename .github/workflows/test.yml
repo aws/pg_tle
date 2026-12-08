@@ -25,11 +25,30 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
 
+    env:
+      # Build with AddressSanitizer and UndefinedBehaviorSanitizer on PG 18
+      # and 19 only, to keep the other jobs fast. pg_tle inherits these flags
+      # through PGXS.
+      SANITIZER_FLAGS: ${{ (matrix.version == 'REL_18_STABLE' || matrix.version == 'REL_19_STABLE') && '-fsanitize=address,undefined -fno-sanitize-recover=all' || '' }}
+      # Sanitizer runtime options, aligned with PostgreSQL's own CI (ignored
+      # by builds without sanitizers).
+      # - detect_leaks=0: PostgreSQL memory contexts free memory in bulk,
+      #   causing false positives.
+      # - abort_on_error=1: make reports fatal so the tests fail.
+      ASAN_OPTIONS: print_stacktrace=1:disable_coredump=0:abort_on_error=1:detect_leaks=0
+      UBSAN_OPTIONS: print_stacktrace=1:disable_coredump=0:abort_on_error=1:verbosity=2
+
     steps:
       - name: Checkout pg_tle
         uses: actions/checkout@v4
         with:
           path: pg_tle
+
+      # ASan's shadow memory layout can fail with the high mmap randomization
+      # used by recent kernels.
+      - if: ${{ env.SANITIZER_FLAGS != '' }}
+        name: Reduce ASLR entropy for ASan
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
 
       - name: Checkout Postgres
         run: |
@@ -40,7 +59,7 @@ jobs:
       - name: Build Postgres
         run: |
           cd postgres
-          sh configure --prefix=$PWD/inst/ --enable-debug --enable-cassert --enable-tap-tests --with-openssl --with-perl CFLAGS="-ggdb3 -O0"
+          sh configure --prefix=$PWD/inst/ --enable-debug --enable-cassert --enable-tap-tests --with-openssl --with-perl CFLAGS="-ggdb3 -O0 $SANITIZER_FLAGS" LDFLAGS="$SANITIZER_FLAGS"
           make -j4 install
 
           # Install extensions
@@ -79,8 +98,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-artifact-${{ matrix.os }}-${{ matrix.version }}
+          # postgres/inst/bin/logfile is the server log, where sanitizer
+          # reports land.
           path: |
             postgres/pgindent.diffs
+            postgres/inst/bin/logfile
             pg_tle/regression.diffs
             pg_tle/tmp_check/log
           retention-days: 1
